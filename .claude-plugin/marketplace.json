@@ -45,7 +45,7 @@
     {
       "name": "security-key-git-signing",
       "source": "./plugins/security-key-git-signing",
-      "description": "Checks a hardware security key is plugged in before git signs a commit or tag with GPG, and asks for it if not",
+      "description": "Checks whether git signing needs a hardware security key (OpenPGP card or FIDO SSH key) and asks for it only when it is needed and unplugged",
       "category": "development"
     },
     {

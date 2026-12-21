@@ -1,95 +1,58 @@
 ---
 name: security-key-git-signing
-description: Use when about to run git commit, git tag -s, or any other GPG-signed git operation where commit.gpgsign or tag.gpgsign may be enabled and the signing key may be on a hardware security key (YubiKey, OpenPGP smart card). Checks the key is plugged in first, so signing doesn't fail halfway.
+description: Checks whether a signed git commit or tag needs a hardware security key (an OpenPGP smart card, or a FIDO security key used for SSH signing) and whether it is plugged in. Use before git commit, merge, rebase, cherry-pick, revert, am or tag, only when commit.gpgsign or tag.gpgsign is on or the command signs (-S, -s, -u). Asks for the key only when the check finds it is needed and missing.
 ---
 
 # Security key git signing
 
-When the GPG signing key lives on a hardware security key and the key isn't plugged in, git fails with an unhelpful `gpg failed to sign the data`. Before any git operation that signs, check whether signing needs a hardware key and whether it is present. If it isn't, ask the user to insert it before running the command.
+When git signs with a key held on a hardware security key that isn't plugged in, signing fails with an unhelpful error such as `gpg failed to sign the data`, sometimes halfway through a rebase or merge. One check, run before the git command, says whether this signing needs a hardware key at all and whether it is present.
 
-## When to use
+Most signing setups don't use a hardware key. Ask for one only when the check says `missing`.
 
-Before any git operation that may sign:
+`<scripts>` below is the `scripts/` directory beside this `SKILL.md`; use its absolute path.
 
-- `git commit`, including `--amend`, and anything else that creates commits: `merge`, `rebase`, `cherry-pick`, `revert`, `am`
-- `git tag -s` or `git tag -u <key>`
-- any operation given `-S` or `--gpg-sign`
+## When to check
 
-## Procedure
+Before a git operation that may sign: `commit` (including `--amend`), `merge`, `rebase`, `cherry-pick`, `revert`, `am`, or `tag`.
 
-Run the checks in order. As soon as one says signing doesn't need a hardware key, stop checking and run the git command.
+Skip the check when:
 
-### 1. Will git sign?
+- the command has `--no-gpg-sign`, or
+- the check already said `not-needed` in this session and git's signing config hasn't changed since.
 
-```bash
-git config --bool --get commit.gpgsign
-```
+## Check
 
 ```bash
-git config --bool --get tag.gpgsign
+bash <scripts>/check.sh commit
 ```
 
-A commit signs when `commit.gpgsign` prints `true` or the command has `-S`. A tag signs when `tag.gpgsign` prints `true` or the command has `-s` or `-u`. No output means the setting is off. If the operation won't sign, skip the remaining checks.
+Use `tag` instead of `commit` for `git tag`. Add `--sign` when the command signs explicitly (`-S`, `--gpg-sign`, `tag -s`), or `--key <key>` for `-S<key>` or `tag -u <key>`.
 
-### 2. Does git sign with GPG?
+The script reads git's signing config and prints one line:
 
-```bash
-git config --get gpg.format
-```
+| First word | Meaning | Then |
+|---|---|---|
+| `not-needed` | Git won't sign, or signs with a software key | Run the git command |
+| `present` | The key is on a hardware key that is plugged in | Run the git command. Tell the user to enter the PIN or touch the key if asked |
+| `missing` | The key is on a hardware key that isn't plugged in | Ask for the key (below) |
+| `unknown` | The check couldn't tell, for example in a sandbox that can't reach gpg | Run the git command. Ask for the key only if signing then fails with a card or device error |
 
-No output or `openpgp` means GPG: carry on. `ssh` or `x509` means git signs with another tool, so these checks don't apply.
+## Ask for the key
 
-### 3. Is the signing key on a hardware key?
-
-GPG marks key material held on a card with `>` after `sec` or `ssb` in its key listing, for example `ssb>`.
-
-```bash
-gpg --list-secret-keys $(git config --get user.signingkey) 2>/dev/null | grep -qE '^(sec|ssb)>'
-```
-
-The substitution is left unquoted on purpose: when `user.signingkey` is unset, gpg lists every secret key.
-
-- Exit 0: the key is on a card. Go to step 4.
-- Exit 1: the key is in software. Run the git command.
-
-### 4. Is the hardware key plugged in?
-
-```bash
-gpg --card-status >/dev/null 2>&1
-```
-
-- Exit 0: a card is present. Run the git command.
-- Anything else: no card. Go to step 5.
-
-### 5. Ask for the key
-
-Don't run the git command. Tell the user:
+Only on `missing`. Don't run the git command. Tell the user:
 
 ```text
 Your security key isn't plugged in. Insert it, then tell me to continue.
 ```
 
-Wait for them to confirm, run step 4 again, then run the git command.
+Wait for them, run the check again, then run the git command.
 
-### 6. PIN and touch
+## PIN and touch prompts
 
-Signing may need the card's PIN, and a touch if the key has a touch policy. gpg-agent asks for the PIN through its `pinentry-program`. Agents run git without a terminal, so a terminal pinentry such as `pinentry-curses` can't prompt and signing fails. A graphical pinentry works: `pinentry-mac` on macOS, `pinentry-gnome3` or `pinentry-qt` on Linux. On macOS, [seckey-dialog](https://github.com/wmxscott/seckey-dialog) is another option: native PIN dialogs for gpg-agent that also cover ssh's security-key prompts.
-
-When signing starts, tell the user to enter the PIN or touch the key if asked.
-
-## Quick reference
-
-| Condition | Action |
-|---|---|
-| The operation doesn't sign | Run it |
-| `gpg.format` is `ssh` or `x509` | Run it: not GPG |
-| No `sec>` or `ssb>` in the key listing | Run it: software key |
-| `gpg --card-status` exits 0 | Run it: key present |
-| `gpg --card-status` fails | Ask the user to insert the key, wait, check again |
+Agents run git without a terminal, so a terminal pinentry such as `pinentry-curses` can't ask for a card's PIN and signing fails. If that happens, tell the user to set a graphical `pinentry-program` in `~/.gnupg/gpg-agent.conf`.
 
 ## Common mistakes
 
-- **Running the command first and checking on failure.** GPG's errors are cryptic and a failed rebase or merge leaves work half done. Check before, not after.
-- **Checking only `user.signingkey`.** The key ID doesn't say where the key lives. Only the `>` marker in the key listing does.
+- **Asking for a key the check didn't call `missing`.** A key ID or a `gpgsign` setting alone says nothing about where the key lives.
 - **Retrying in a loop.** Ask once and wait. The user may need to find the key, enter a PIN or touch it.
 - **Turning signing off to get past the check.** Never add `--no-gpg-sign` or change `commit.gpgsign` to work around a missing key. Ask the user.
